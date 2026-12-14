@@ -1,0 +1,18 @@
+{% set identity = branding() %}
+<section class="card">
+  <div class="section-title"><div><p class="eyebrow">IDENTIDADE VISUAL</p><h2>A marca da sua equipe</h2></div><span class="tag">ADMINISTRADOR</span></div>
+  <p>As alterações aparecem para todos os usuários, no menu, nos botões e na tela de login.</p>
+  <form action="/settings/branding" method="post" enctype="multipart/form-data">
+    {{ csrf() }}
+    <div class="grid three">
+      <label>Cor principal<input type="color" name="primary_color" value="{{ identity.primary_color }}"><small>Botões e destaques</small></label>
+      <label>Cor do menu<input type="color" name="sidebar_color" value="{{ identity.sidebar_color }}"><small>Menu lateral e fundo do login</small></label>
+      <label>Cor de fundo<input type="color" name="background_color" value="{{ identity.background_color }}"><small>Fundo das páginas internas</small></label>
+    </div>
+    <div class="grid two">
+      <div><label>Logo da marca<input type="file" name="logo" accept="image/png,image/jpeg,image/webp"><small>PNG, JPG ou WebP · até 2 MB e 4 megapixels. Prefira PNG com fundo transparente.</small></label><p>Não selecionar um arquivo mantém a logo atual.</p>{% if identity.has_logo %}<label class="checkbox-label"><input type="checkbox" name="remove_logo" value="1"> Remover logo e voltar ao nome VidaPlay</label>{% endif %}</div>
+      <div class="brand-preview"><span class="eyebrow">IDENTIDADE ATUAL</span><div class="brand">{% include 'brand.html' %}</div></div>
+    </div>
+    <button>Salvar identidade visual</button>
+  </form>
+</section>

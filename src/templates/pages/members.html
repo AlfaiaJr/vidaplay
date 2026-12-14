@@ -1,0 +1,27 @@
+<article class="card">
+  <h2>Cadastrar usuário</h2>
+  <form action="/admin/members" method="post">
+    {{ csrf() }}
+    <div class="grid two"><label>Nome<input name="name" required maxlength="100"></label><label>E-mail (opcional)<input name="email" type="email" maxlength="200"></label></div>
+    <label>Nome de usuário<input name="username" minlength="3" maxlength="40" pattern="[a-zA-Z0-9_.\-]{3,40}" placeholder="Ex.: joao.camera"><small>Obrigatório quando não houver e-mail. Use este usuário para entrar.</small></label>
+    <label>Senha inicial<input type="password" name="password" minlength="12" maxlength="200" required autocomplete="new-password"><small>Mínimo de 12 caracteres. O usuário pode trocar após entrar.</small></label>
+    <div class="grid two">
+      <label>Perfil de acesso<select name="profile" required><option value="member">Membro</option><option value="leader">Líder de equipe</option><option value="admin">Administrador</option></select></label>
+      <label>Equipe<select name="team_id"><option value="">Sem equipe (somente administrador)</option>{% for t in teams %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select></label>
+    </div>
+    <fieldset><legend>Funções na transmissão</legend><div class="checks">{% for r in roles %}<label><input type="checkbox" name="roles" value="{{ r.id }}">{{ r.name }}</label>{% endfor %}</div><p>Membros precisam de ao menos uma função. Líderes e administradores podem ter somente o acesso de gestão.</p></fieldset>
+    <button>Cadastrar usuário</button>
+  </form>
+</article>
+<article class="card">
+  <h2>Usuários e permissões</h2><p>Administradores gerenciam todo o sistema. Líderes gerenciam as escalas da própria equipe. Membros respondem por suas participações.</p>
+  <div class="table-scroll"><table><thead><tr><th>NOME / ACESSO</th><th>USUÁRIO / E-MAIL</th><th>FUNÇÕES</th><th>PERFIL E EQUIPE</th></tr></thead><tbody>
+  {% for m in members %}<tr>
+    <td><strong>{{ m.name }}</strong><br><span class="tag">{{ access_label(m) }}</span></td>
+    <td>{{ m.username or '—' }}<br>{{ m.email or 'E-mail não informado' }}</td><td>{{ m.functions or '—' }}</td>
+    <td><form class="access-form" method="post" action="/admin/users/{{ m.id }}/access">{{ csrf() }}
+      <label class="sr-only" for="profile-{{ m.id }}">Perfil de {{ m.name }}</label><select id="profile-{{ m.id }}" name="profile"><option value="member" {% if not m.is_admin and not m.is_leader %}selected{% endif %}>Membro</option><option value="leader" {% if m.is_leader %}selected{% endif %}>Líder de equipe</option><option value="admin" {% if m.is_admin %}selected{% endif %}>Administrador</option></select>
+      <label class="sr-only" for="team-{{ m.id }}">Equipe de {{ m.name }}</label><select id="team-{{ m.id }}" name="team_id"><option value="">Sem equipe</option>{% for t in teams %}<option value="{{ t.id }}" {% if t.id == m.team_id %}selected{% endif %}>{{ t.name }}</option>{% endfor %}</select><button class="small secondary">Salvar acesso</button>
+    </form></td>
+  </tr>{% endfor %}</tbody></table></div>
+</article>

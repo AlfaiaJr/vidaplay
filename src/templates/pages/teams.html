@@ -1,0 +1,1 @@
+<article class="card"><h3>Nova equipe</h3><form action="/admin/teams" method="post">{{ csrf() }}<label>Nome<input name="name" required maxlength="80" placeholder="Equipe de domingo"></label><button class="secondary">Cadastrar equipe</button></form><div class="chips">{% for t in teams %}<span class="tag">{{ t.name }}</span>{% endfor %}</div></article>

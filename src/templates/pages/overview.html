@@ -1,0 +1,6 @@
+<div class="stats"><article><span>TRANSMISSÕES</span><strong>{{ schedules|length }}</strong><small>Escalas disponíveis</small></article><article><span>{{ 'MEMBROS' if user.is_admin else 'MEU ACESSO' }}</span><strong>{{ members|length if user.is_admin else 'Equipe' }}</strong><small>{{ 'Pessoas conectadas ao propósito' if user.is_admin else 'Suas participações, em um lugar' }}</small></article><article class="accent"><span>FEITO EM EQUIPE</span><strong>Servir conecta.</strong><small>Você faz parte dessa transmissão.</small></article></div>
+<section class="quick-links" aria-label="Acessos rápidos">
+  <a class="card" href="/escalas"><span class="tag">TRANSMISSÕES</span><h2>Minhas escalas <span>→</span></h2><p>Acompanhe participações e confirme sua presença.</p></a>
+  <a class="card" href="/disponibilidade"><span class="tag">PLANEJAMENTO</span><h2>Disponibilidade <span>→</span></h2><p>Avise com antecedência os dias em que não poderá servir.</p></a>
+  {% if user.is_admin %}<a class="card" href="/membros"><span class="tag">PESSOAS</span><h2>Gerenciar membros <span>→</span></h2><p>Cadastre pessoas e suas funções na equipe.</p></a>{% endif %}
+</section>

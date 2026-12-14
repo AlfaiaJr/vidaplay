@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ title }} • VidaPlay</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <link rel="stylesheet" href="/brand/theme.css">
+</head>
+<body>
+{% set identity = branding() %}
+{% macro csrf() %}<input type="hidden" name="csrf" value="{{ request.session.csrf }}">{% endmacro %}
+{% macro nav_link(url, label, icon) %}
+<a href="{{ url }}" class="{{ 'active' if page == url else '' }}" {% if page == url %}aria-current="page"{% endif %}><span aria-hidden="true">{{ icon }}</span> {{ label }}</a>
+{% endmacro %}
+<aside>
+  <a href="/" class="brand" aria-label="Página inicial">{% include 'brand.html' %}</a>
+  <p class="eyebrow">ENCONTRO VIDA</p>
+  <nav aria-label="Navegação principal">
+    {{ nav_link('/', 'Visão geral', '⌂') }}
+    {{ nav_link('/escalas', 'Escalas', '◷') }}
+    {% if user.is_admin %}
+    {{ nav_link('/equipes', 'Equipes', '♧') }}
+    {{ nav_link('/membros', 'Membros', '♙') }}
+    {{ nav_link('/funcoes', 'Funções', '▤') }}
+    {{ nav_link('/configuracoes', 'Configurações', '⚙') }}
+    {% endif %}
+    {{ nav_link('/disponibilidade', 'Disponibilidade', '▦') }}
+    {{ nav_link('/conta', 'Minha conta', '⚙') }}
+  </nav>
+  <div class="aside-note">Cada função importa.<br><strong>Cada pessoa também.</strong></div>
+</aside>
+<div class="workspace">
+  <header><span>Departamento de transmissão / <strong>{{ title }}</strong></span><div><span class="avatar">{{ user.name[0]|upper }}</span><strong>{{ user.name }}</strong><span class="tag">{{ access_label(user) }}</span><form method="post" action="/logout">{{ csrf() }}<button class="subtle">Sair</button></form></div></header>
+  <main id="conteudo">
+    <section class="page-heading"><div><p class="eyebrow">VIDAPLAY / {{ title|upper }}</p><h1>{{ title }}</h1><p>{{ description }}</p></div>{% if (user.is_admin or user.is_leader) and page in ('/', '/escalas') %}<a class="button" href="/escalas/nova">＋ Nova escala</a>{% endif %}</section>
+    {% if message %}<div class="notice {{ 'error' if error else '' }}" role="status">{{ message }}</div>{% endif %}
+    {% if page in ('/escalas', '/escalas/nova', '/escalas/editar') %}
+    <nav class="page-tabs" aria-label="Abas de escalas">
+      {{ nav_link('/escalas', 'Todas as escalas' if user.is_admin else ('Escalas da equipe' if user.is_leader else 'Minhas escalas'), '◷') }}
+      {% if user.is_admin or user.is_leader %}{{ nav_link('/escalas/nova', 'Gerar escala', '＋') }}{% endif %}
+    </nav>
+    {% endif %}
+    {% if page in ('/equipes', '/membros', '/funcoes') %}
+    <nav class="page-tabs" aria-label="Abas da equipe">
+      {{ nav_link('/equipes', 'Equipes', '♧') }}
+      {{ nav_link('/membros', 'Membros', '♙') }}
+      {{ nav_link('/funcoes', 'Funções', '▤') }}
+    </nav>
+    {% endif %}
+    {% if page == '/' %}{% include 'pages/overview.html' %}
+    {% elif page == '/escalas' %}{% include 'pages/schedules.html' %}
+    {% elif page == '/escalas/nova' %}{% include 'pages/new_schedule.html' %}
+    {% elif page == '/escalas/editar' %}{% include 'pages/edit_schedule.html' %}
+    {% elif page == '/equipes' %}{% include 'pages/teams.html' %}
+    {% elif page == '/membros' %}{% include 'pages/members.html' %}
+    {% elif page == '/funcoes' %}{% include 'pages/roles.html' %}
+    {% elif page == '/disponibilidade' %}{% include 'pages/availability.html' %}
+    {% elif page == '/configuracoes' %}{% include 'pages/settings.html' %}
+    {% elif page == '/conta' %}{% include 'pages/account.html' %}{% endif %}
+    <footer>VIDAPLAY · ENCONTRO VIDA <span>Feito para quem serve.</span></footer>
+  </main>
+</div>
+</body>
+</html>
