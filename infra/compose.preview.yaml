@@ -1,0 +1,19 @@
+# Uso temporário: docker compose -f infra/compose.yaml -f infra/compose.preview.yaml up -d
+services:
+  vidaplay:
+    environment:
+      COOKIE_SECURE: "true"
+  preview-proxy:
+    image: nginx:alpine
+    volumes:
+      - ./preview.nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      vidaplay:
+        condition: service_healthy
+    restart: unless-stopped
+  preview-tunnel:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate --protocol http2 --url http://preview-proxy:8080
+    depends_on:
+      - preview-proxy
+    restart: "no"

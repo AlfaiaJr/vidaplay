@@ -1,0 +1,8 @@
+<section id="nova" class="card">
+<div class="section-title"><h2>Gerar uma escala</h2><span class="tag">AUTOMÁTICA</span></div>
+<p>O padrão é de três pessoas em Câmera, três em Roteiro, uma em Gráficos e uma em Corte. Cada posição recebe uma pessoa diferente, conforme suas funções e disponibilidade.</p>
+<form method="post" action="/admin/events">{{ csrf() }}
+<div class="grid three"><label>Nome da transmissão<input name="title" required maxlength="100" placeholder="Encontro de domingo"></label><label>Data e horário<input name="starts_at" type="datetime-local" required></label><label>Equipe<select name="team_id" required><option value="">Selecione</option>{% for t in teams %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select></label></div>
+<fieldset><legend>Funções e quantidade de pessoas</legend><div class="grid two">{% for r in roles %}<div class="role-quantity"><label class="checkbox-label"><input type="checkbox" name="roles" value="{{ r.id }}" checked>{{ r.name }}</label><label>Pessoas<input type="number" name="quantity_{{ r.id }}" min="1" max="10" value="{{ r.default_slots }}" required></label></div>{% endfor %}</div></fieldset>
+<p>Desmarque funções que não serão usadas. Todas as posições selecionadas precisam de membros disponíveis para gerar a escala.</p><button>Gerar escala →</button>
+</form></section>

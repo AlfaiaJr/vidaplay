@@ -18,6 +18,10 @@ def token(client):
 
 
 def post(client, url, **data):
+    # Older flow tests deliberately request one position per selected function.
+    if url == '/admin/events':
+        for role_id in data.get('roles', []):
+            data.setdefault(f'quantity_{role_id}', '1')
     return client.post(url, data={'csrf': token(client), **data})
 
 

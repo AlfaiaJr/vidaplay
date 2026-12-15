@@ -8,6 +8,7 @@ from contextlib import contextmanager, asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from io import BytesIO
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import RedirectResponse, Response
@@ -19,13 +20,13 @@ from starlette.middleware.sessions import SessionMiddleware
 BASE = Path(__file__).resolve().parent
 DB = os.getenv('DATABASE_PATH', 'data/vidaplay.db')
 SECRET = os.getenv('SECRET_KEY', '')
-templates = Jinja2Templates(directory=str(BASE / 'templates'))
+templates = Jinja2Templates(directory=str(BASE.parent.parent / 'frontend' / 'templates'))
 DEFAULT_COLORS = {'primary_color': '#c7f36b', 'sidebar_color': '#1e2b25', 'background_color': '#f5f7f2'}
 
 
 def branding():
     with database() as db:
-        values = {row['key']: row['value'] for row in db.execute("SELECT key,value FROM settings WHERE key!='logo'")}
+        values = {row['key']: row['value'] for row in db.execute("SELECT key,value FROM settings WHERE key IN ('primary_color','sidebar_color','background_color')")}
         has_logo = db.execute("SELECT 1 FROM settings WHERE key='logo'").fetchone() is not None
     return {**DEFAULT_COLORS, **values, 'has_logo': has_logo}
 
@@ -104,9 +105,26 @@ def initialize():
             db.execute('PRAGMA foreign_keys=ON')
         if not any(c['name'] == 'is_leader' for c in db.execute('PRAGMA table_info(users)')):
             db.execute('ALTER TABLE users ADD COLUMN is_leader INTEGER NOT NULL DEFAULT 0')
-        for role in ['Câmera', 'Roteiro', 'Gráficos', 'Corte']:
-            db.execute('INSERT OR IGNORE INTO roles(name) VALUES(?)', (role,))
-        if not db.execute('SELECT id FROM users WHERE is_admin=1').fetchone():
+        if not any(c['name'] == 'active' for c in db.execute('PRAGMA table_info(users)')):
+            db.execute('ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1')
+        if not any(c['name'] == 'default_slots' for c in db.execute('PRAGMA table_info(roles)')):
+            db.execute('ALTER TABLE roles ADD COLUMN default_slots INTEGER NOT NULL DEFAULT 1')
+            db.execute("UPDATE roles SET default_slots=3 WHERE name IN ('Câmera','Roteiro')")
+        if not any(c['name'] == 'slot' for c in db.execute('PRAGMA table_info(assignments)')):
+            db.execute('''CREATE TABLE assignments_new(id INTEGER PRIMARY KEY AUTOINCREMENT,
+              event_id INTEGER NOT NULL REFERENCES events(id), user_id INTEGER NOT NULL REFERENCES users(id),
+              role_id INTEGER NOT NULL REFERENCES roles(id), slot INTEGER NOT NULL DEFAULT 1,
+              status TEXT NOT NULL DEFAULT 'pending', reason TEXT NOT NULL DEFAULT '',
+              UNIQUE(event_id,user_id), UNIQUE(event_id,role_id,slot))''')
+            db.execute('''INSERT INTO assignments_new(id,event_id,user_id,role_id,status,reason)
+              SELECT id,event_id,user_id,role_id,status,reason FROM assignments''')
+            db.execute('DROP TABLE assignments')
+            db.execute('ALTER TABLE assignments_new RENAME TO assignments')
+        if not db.execute("SELECT 1 FROM settings WHERE key='roles_seeded'").fetchone():
+            for role in ['Câmera', 'Roteiro', 'Gráficos', 'Corte']:
+                db.execute('INSERT OR IGNORE INTO roles(name,default_slots) VALUES(?,?)', (role, 3 if role in ('Câmera', 'Roteiro') else 1))
+            db.execute("INSERT INTO settings(key,value) VALUES('roles_seeded','1')")
+        if not db.execute('SELECT id FROM users WHERE is_admin=1 AND active=1').fetchone():
             db.execute('INSERT INTO users(name,email,password,is_admin) VALUES(?,?,?,1)',
                        (os.getenv('ADMIN_NAME', 'Administrador'), os.getenv('ADMIN_EMAIL', 'admin@vidaplay.local').strip().lower(), password_hash(password)))
 
@@ -120,12 +138,12 @@ async def lifespan(app):
 app = FastAPI(title='VidaPlay • Escalas', lifespan=lifespan)
 app.add_middleware(SessionMiddleware, secret_key=SECRET or 'unconfigured', session_cookie='vidaplay_session',
                    max_age=43200, same_site='lax', https_only=os.getenv('COOKIE_SECURE', 'false').lower() == 'true')
-app.mount('/assets', StaticFiles(directory=str(BASE.parent / 'assets')), name='assets')
+app.mount('/assets', StaticFiles(directory=str(BASE.parent.parent / 'frontend' / 'assets')), name='assets')
 
 
 def current_user(request, admin=False):
     with database() as db:
-        user = db.execute('SELECT * FROM users WHERE id=?', (request.session.get('user_id'),)).fetchone()
+        user = db.execute('SELECT * FROM users WHERE id=? AND active=1', (request.session.get('user_id'),)).fetchone()
     if not user:
         raise HTTPException(401, 'Entre na sua conta para continuar.')
     if admin and not user['is_admin']:
@@ -135,6 +153,11 @@ def current_user(request, admin=False):
 
 def can_manage_event(user, event):
     return bool(user['is_admin'] or (user['is_leader'] and user['team_id'] == event['team_id']))
+
+
+def manageable_member(user, member):
+    return bool(user['is_admin'] or (user['is_leader'] and user['team_id'] == member['team_id']
+                                    and not member['is_admin'] and not member['is_leader']))
 
 
 def validate_profile(db, form):
@@ -187,10 +210,19 @@ def home(request: Request, event_id: int | None = None):
     request.session.setdefault('csrf', secrets.token_hex(32))
     if not request.session.get('user_id'):
         return templates.TemplateResponse(request=request, name='login.html', context={})
-    user = current_user(request)
+    try:
+        user = current_user(request)
+    except HTTPException as error:
+        if error.status_code != 401:
+            raise
+        request.session.clear()
+        request.session['csrf'] = secrets.token_hex(32)
+        return templates.TemplateResponse(request=request, name='login.html', context={})
     page = '/escalas/editar' if event_id is not None else request.url.path
-    if page in ('/equipes', '/membros', '/funcoes', '/configuracoes') and not user['is_admin']:
+    if page in ('/equipes', '/funcoes', '/configuracoes') and not user['is_admin']:
         raise HTTPException(403, 'Acesso exclusivo do administrador.')
+    if page == '/membros' and not (user['is_admin'] or user['is_leader']):
+        raise HTTPException(403, 'Acesso exclusivo da liderança.')
     if page == '/escalas/nova' and not (user['is_admin'] or user['is_leader']):
         raise HTTPException(403, 'Acesso exclusivo da liderança.')
     titles = {
@@ -207,6 +239,7 @@ def home(request: Request, event_id: int | None = None):
     }
     editing = None
     choices = {}
+    slot_counts = {}
     with database() as db:
         if event_id is not None:
             editing = db.execute('SELECT * FROM events WHERE id=?', (event_id,)).fetchone()
@@ -215,21 +248,25 @@ def home(request: Request, event_id: int | None = None):
             if not can_manage_event(user, editing):
                 raise HTTPException(403, 'Você não pode alterar esta escala.')
             for role in db.execute('SELECT * FROM roles'):
+                highest = db.execute('SELECT COALESCE(MAX(slot),0) FROM assignments WHERE event_id=? AND role_id=?', (event_id, role['id'])).fetchone()[0]
+                slot_counts[role['id']] = max(role['default_slots'], highest)
                 choices[role['id']] = db.execute('''SELECT u.id,u.name FROM users u
-                  JOIN member_roles mr ON mr.user_id=u.id WHERE u.team_id=? AND mr.role_id=? ORDER BY u.name''',
+                  JOIN member_roles mr ON mr.user_id=u.id WHERE u.team_id=? AND mr.role_id=? AND u.active=1 ORDER BY u.name''',
                   (editing['team_id'], role['id'])).fetchall()
         teams = db.execute('SELECT * FROM teams WHERE ?=1 OR id=? ORDER BY name', (user['is_admin'], user['team_id'])).fetchall()
         roles = db.execute('SELECT * FROM roles ORDER BY id').fetchall()
         members = db.execute('''SELECT u.id,u.name,u.email,u.username,u.is_admin,u.is_leader,u.team_id,t.name team,group_concat(r.name, ', ') functions
           FROM users u LEFT JOIN teams t ON t.id=u.team_id LEFT JOIN member_roles mr ON mr.user_id=u.id
-          LEFT JOIN roles r ON r.id=mr.role_id GROUP BY u.id ORDER BY u.name''').fetchall() if user['is_admin'] else []
+          LEFT JOIN roles r ON r.id=mr.role_id WHERE u.active=1 AND (?=1 OR u.team_id=?)
+          GROUP BY u.id ORDER BY u.name''', (user['is_admin'], user['team_id'])).fetchall() if user['is_admin'] or user['is_leader'] else []
+        member_role_ids = {m['id']: [r[0] for r in db.execute('SELECT role_id FROM member_roles WHERE user_id=?', (m['id'],))] for m in members}
         events = db.execute('''SELECT e.*,t.name team FROM events e JOIN teams t ON t.id=e.team_id
           WHERE ?=1 OR (?=1 AND e.team_id=?) OR EXISTS(SELECT 1 FROM assignments a WHERE a.event_id=e.id AND a.user_id=?)
           ORDER BY e.starts_at DESC''', (user['is_admin'], user['is_leader'], user['team_id'], user['id'])).fetchall()
         schedules = []
         for event in events:
             assignments = db.execute('''SELECT a.*,u.name,r.name function FROM assignments a
-              JOIN users u ON u.id=a.user_id JOIN roles r ON r.id=a.role_id WHERE event_id=? ORDER BY r.id''', (event['id'],)).fetchall()
+              JOIN users u ON u.id=a.user_id JOIN roles r ON r.id=a.role_id WHERE event_id=? ORDER BY r.id,a.slot''', (event['id'],)).fetchall()
             schedules.append({'event': event, 'assignments': assignments, 'can_manage': can_manage_event(user, event)})
         absences = db.execute('''SELECT x.*,u.name FROM unavailable x JOIN users u ON u.id=x.user_id
           WHERE ?=1 OR (?=1 AND u.team_id=?) OR user_id=? ORDER BY day DESC''', (user['is_admin'], user['is_leader'], user['team_id'], user['id'])).fetchall()
@@ -237,6 +274,8 @@ def home(request: Request, event_id: int | None = None):
         'user': user, 'teams': teams, 'roles': roles, 'members': members, 'schedules': schedules,
         'page': page, 'title': titles[page][0], 'description': titles[page][1],
         'editing': editing, 'choices': choices,
+        'member_role_ids': member_role_ids, 'manageable_member': manageable_member,
+        'slot_counts': slot_counts,
         'absences': absences, 'message': request.query_params.get('message'), 'error': request.query_params.get('error') == '1'})
 
 
@@ -245,7 +284,7 @@ async def login(request: Request):
     form = await checked_form(request)
     with database() as db:
         identifier = str(form.get('email', '')).strip().lower()
-        user = db.execute('SELECT * FROM users WHERE email=? OR username=?', (identifier, identifier)).fetchone()
+        user = db.execute('SELECT * FROM users WHERE active=1 AND (email=? OR username=?)', (identifier, identifier)).fetchone()
     if not user or not password_matches(str(form.get('password', '')), user['password']):
         return templates.TemplateResponse(request=request, name='login.html', context={'error': 'Usuário, e-mail ou senha inválidos.'}, status_code=400)
     request.session.clear()
@@ -263,16 +302,25 @@ async def logout(request: Request):
 @app.post('/admin/{action}')
 async def admin_action(action: str, request: Request):
     user = current_user(request)
-    if not user['is_admin'] and not (action == 'events' and user['is_leader']):
+    if not user['is_admin'] and not (action in ('events', 'members') and user['is_leader']):
         raise HTTPException(403, 'Acesso exclusivo do administrador.')
     form = await checked_form(request)
+    if action == 'members' and not user['is_admin']:
+        if form.get('profile', 'member') != 'member' or str(form.get('team_id', '')) != str(user['team_id']):
+            raise HTTPException(403, 'Líderes só podem cadastrar membros padrão na própria equipe.')
     destination = {'teams': '/equipes', 'roles': '/funcoes', 'members': '/membros', 'events': '/escalas/nova'}.get(action, '/')
     try:
         with database() as db:
             db.execute('BEGIN IMMEDIATE')
             if action in ('teams', 'roles'):
                 table = 'teams' if action == 'teams' else 'roles'
-                db.execute(f'INSERT INTO {table}(name) VALUES(?)', (required(form, 'name', 80),))
+                if action == 'roles':
+                    quantity = int(form.get('default_slots', 1))
+                    if not 1 <= quantity <= 10:
+                        raise ValueError('Use de 1 a 10 pessoas por função.')
+                    db.execute('INSERT INTO roles(name,default_slots) VALUES(?,?)', (required(form, 'name', 80), quantity))
+                else:
+                    db.execute(f'INSERT INTO {table}(name) VALUES(?)', (required(form, 'name', 80),))
             elif action == 'members':
                 password = required(form, 'password', 200)
                 if len(password) < 12:
@@ -287,6 +335,8 @@ async def admin_action(action: str, request: Request):
                     raise ValueError('Informe um e-mail válido.')
                 role_ids = list(set(int(v) for v in form.getlist('roles')))
                 profile, team_id = validate_profile(db, form)
+                if not user['is_admin'] and (profile != 'member' or team_id != user['team_id']):
+                    raise HTTPException(403, 'Líderes só podem cadastrar membros padrão na própria equipe.')
                 if not role_ids and profile == 'member':
                     raise ValueError('Selecione ao menos uma função.')
                 cursor = db.execute('INSERT INTO users(name,email,username,password,team_id,is_admin,is_leader) VALUES(?,?,?,?,?,?,?)',
@@ -303,31 +353,40 @@ async def admin_action(action: str, request: Request):
                 event_id = db.execute('INSERT INTO events(title,starts_at,team_id) VALUES(?,?,?)',
                     (required(form, 'title', 100), starts_at, team_id)).lastrowid
                 candidates = {}
+                slots = []
                 for role_id in role_ids:
+                    role = db.execute('SELECT * FROM roles WHERE id=?', (role_id,)).fetchone()
+                    if not role:
+                        raise ValueError('Função inválida.')
+                    quantity = int(form.get(f'quantity_{role_id}', role['default_slots']))
+                    if not 1 <= quantity <= 10:
+                        raise ValueError('Selecione de 1 a 10 pessoas por função.')
+                    slots.extend((role_id, slot) for slot in range(1, quantity + 1))
                     candidates[role_id] = db.execute('''SELECT u.id,COUNT(a.id) workload FROM users u
                       JOIN member_roles mr ON mr.user_id=u.id LEFT JOIN assignments a ON a.user_id=u.id
-                      WHERE u.team_id=? AND mr.role_id=?
+                      WHERE u.team_id=? AND mr.role_id=? AND u.active=1
                       AND NOT EXISTS(SELECT 1 FROM unavailable x WHERE x.user_id=u.id AND x.day=?)
                       AND NOT EXISTS(SELECT 1 FROM assignments a2 JOIN events e2 ON e2.id=a2.event_id
                         WHERE a2.user_id=u.id AND substr(e2.starts_at,1,10)=?)
                       GROUP BY u.id ORDER BY workload,u.id''', (team_id, role_id, starts_at[:10], starts_at[:10])).fetchall()
                 # Find a complete matching so versatile members do not block specialized ones.
                 matched = {}
-                def assign(role_id, seen):
+                def assign(position, seen):
+                    role_id = position[0]
                     for candidate in candidates[role_id]:
                         uid = candidate['id']
                         if uid in seen:
                             continue
                         seen.add(uid)
                         if uid not in matched or assign(matched[uid], seen):
-                            matched[uid] = role_id
+                            matched[uid] = position
                             return True
                     return False
-                for role_id in sorted(role_ids, key=lambda r: len(candidates[r])):
-                    if not assign(role_id, set()):
+                for position in sorted(slots, key=lambda p: len(candidates[p[0]])):
+                    if not assign(position, set()):
                         raise ValueError('Não há membros disponíveis suficientes para todas as funções. Revise a equipe, as funções e as indisponibilidades.')
-                db.executemany('INSERT INTO assignments(event_id,user_id,role_id) VALUES(?,?,?)',
-                    [(event_id, uid, role) for uid, role in matched.items()])
+                db.executemany('INSERT INTO assignments(event_id,user_id,role_id,slot) VALUES(?,?,?,?)',
+                    [(event_id, uid, role, slot) for uid, (role, slot) in matched.items()])
             else:
                 raise HTTPException(404)
         return redirect('Cadastro realizado com sucesso.' if action != 'events' else 'Escala gerada! Os membros já podem responder.', path='/escalas' if action == 'events' else destination)
@@ -402,7 +461,9 @@ async def update_access(user_id: int, request: Request):
             if not target:
                 raise HTTPException(404, 'Usuário não encontrado.')
             profile, team_id = validate_profile(db, form)
-            if target['is_admin'] and profile != 'admin' and db.execute('SELECT COUNT(*) FROM users WHERE is_admin=1').fetchone()[0] <= 1:
+            if not target['active']:
+                raise ValueError('Usuário removido.')
+            if target['is_admin'] and profile != 'admin' and db.execute('SELECT COUNT(*) FROM users WHERE is_admin=1 AND active=1').fetchone()[0] <= 1:
                 raise ValueError('Mantenha pelo menos um administrador no sistema.')
             db.execute('UPDATE users SET is_admin=?,is_leader=?,team_id=? WHERE id=?',
                        (int(profile == 'admin'), int(profile == 'leader'), team_id, user_id))
@@ -432,41 +493,105 @@ async def edit_event(event_id: int, request: Request):
             previous = {(a['role_id'], a['user_id']): a for a in existing}
             selected = []
             for role in db.execute('SELECT id FROM roles'):
-                value = form.get(f'member_{role["id"]}')
-                if not value:
-                    continue
-                uid = int(value)
                 rid = role['id']
-                if not db.execute('''SELECT 1 FROM users u JOIN member_roles mr ON mr.user_id=u.id
-                  WHERE u.id=? AND u.team_id=? AND mr.role_id=?''', (uid, event['team_id'], rid)).fetchone():
-                    raise ValueError('Escolha membros da equipe habilitados para cada função.')
-                if changed_time or (rid, uid) not in previous:
-                    if db.execute('SELECT 1 FROM unavailable WHERE user_id=? AND day=?', (uid, starts_at[:10])).fetchone():
-                        raise ValueError('Um dos membros está indisponível na data selecionada.')
-                if db.execute('''SELECT 1 FROM assignments a JOIN events e ON e.id=a.event_id
-                  WHERE a.user_id=? AND e.id!=? AND substr(e.starts_at,1,10)=?''', (uid, event_id, starts_at[:10])).fetchone():
-                    raise ValueError('Um dos membros já está escalado em outra transmissão nesse dia.')
-                selected.append((rid, uid))
-            if not selected or len({uid for _, uid in selected}) != len(selected):
+                values = form.getlist(f'member_{rid}')
+                if len(values) > 10:
+                    raise ValueError('Use até 10 pessoas por função.')
+                for slot, value in enumerate(values, 1):
+                    if not value:
+                        continue
+                    uid = int(value)
+                    if not db.execute('''SELECT 1 FROM users u JOIN member_roles mr ON mr.user_id=u.id
+                      WHERE u.id=? AND u.team_id=? AND mr.role_id=? AND u.active=1''', (uid, event['team_id'], rid)).fetchone():
+                        raise ValueError('Escolha membros da equipe habilitados para cada função.')
+                    if changed_time or (rid, uid) not in previous:
+                        if db.execute('SELECT 1 FROM unavailable WHERE user_id=? AND day=?', (uid, starts_at[:10])).fetchone():
+                            raise ValueError('Um dos membros está indisponível na data selecionada.')
+                    if db.execute('''SELECT 1 FROM assignments a JOIN events e ON e.id=a.event_id
+                      WHERE a.user_id=? AND e.id!=? AND substr(e.starts_at,1,10)=?''', (uid, event_id, starts_at[:10])).fetchone():
+                        raise ValueError('Um dos membros já está escalado em outra transmissão nesse dia.')
+                    selected.append((rid, uid, slot))
+            if not selected or len({uid for _, uid, _ in selected}) != len(selected):
                 raise ValueError('Selecione ao menos uma função e use uma pessoa diferente para cada função.')
-            # New IDs prevent stale confirmation forms from targeting reassigned slots.
-            next_id = db.execute('SELECT COALESCE(MAX(id),0)+1 FROM assignments').fetchone()[0]
-            for assignment in existing:
-                if (assignment['role_id'], assignment['user_id']) not in selected:
-                    db.execute('DELETE FROM assignments WHERE id=?', (assignment['id'],))
-            for rid, uid in selected:
-                if (rid, uid) in previous:
-                    if changed_time:
-                        db.execute("UPDATE assignments SET status='pending',reason='' WHERE id=?", (previous[(rid, uid)]['id'],))
-                else:
-                    db.execute('INSERT INTO assignments(id,event_id,user_id,role_id) VALUES(?,?,?,?)', (next_id, event_id, uid, rid))
-                    next_id += 1
+            db.execute('DELETE FROM assignments WHERE event_id=?', (event_id,))
+            for rid, uid, slot in selected:
+                old = previous.get((rid, uid))
+                status = old['status'] if old and not changed_time else 'pending'
+                reason = old['reason'] if old and not changed_time else ''
+                db.execute('INSERT INTO assignments(id,event_id,user_id,role_id,slot,status,reason) VALUES(?,?,?,?,?,?,?)',
+                           (old['id'] if old else None, event_id, uid, rid, slot, status, reason))
             db.execute('UPDATE events SET title=?,starts_at=? WHERE id=?', (title, starts_at, event_id))
         return redirect('Escala atualizada. Mudanças de data ou horário exigem nova confirmação dos participantes.', path='/escalas')
     except (ValueError, KeyError) as error:
         return redirect(str(error) if isinstance(error, ValueError) else 'Confira os campos informados.', True, destination)
     except sqlite3.IntegrityError:
         return redirect('Confira os membros e funções selecionados.', True, destination)
+
+
+@app.post('/members/{user_id}/roles')
+async def edit_member_roles(user_id: int, request: Request):
+    user = current_user(request)
+    form = await checked_form(request)
+    try:
+        with database() as db:
+            db.execute('BEGIN IMMEDIATE')
+            target = db.execute('SELECT * FROM users WHERE id=? AND active=1', (user_id,)).fetchone()
+            if not target:
+                raise HTTPException(404, 'Membro não encontrado.')
+            if not manageable_member(user, target):
+                raise HTTPException(403, 'Você só pode gerenciar membros padrão da sua equipe.')
+            role_ids = set(int(v) for v in form.getlist('roles'))
+            valid_ids = {r[0] for r in db.execute('SELECT id FROM roles')}
+            if not role_ids <= valid_ids or (not role_ids and not target['is_admin'] and not target['is_leader']):
+                raise ValueError('Selecione ao menos uma função válida para o membro.')
+            db.execute('DELETE FROM member_roles WHERE user_id=?', (user_id,))
+            db.executemany('INSERT INTO member_roles(user_id,role_id) VALUES(?,?)', [(user_id, r) for r in role_ids])
+        return redirect('Funções do membro atualizadas. As escalas existentes foram preservadas.', path='/membros')
+    except ValueError:
+        return redirect('Selecione funções válidas. Membros precisam de ao menos uma função.', True, '/membros')
+
+
+@app.post('/members/{user_id}/remove')
+async def remove_member(user_id: int, request: Request):
+    user = current_user(request)
+    await checked_form(request)
+    try:
+        with database() as db:
+            db.execute('BEGIN IMMEDIATE')
+            target = db.execute('SELECT * FROM users WHERE id=? AND active=1', (user_id,)).fetchone()
+            if not target:
+                raise HTTPException(404, 'Membro não encontrado.')
+            if not manageable_member(user, target):
+                raise HTTPException(403, 'Você só pode remover membros padrão da sua equipe.')
+            if target['id'] == user['id']:
+                raise ValueError('Você não pode remover seu próprio acesso.')
+            if target['is_admin'] and db.execute('SELECT COUNT(*) FROM users WHERE is_admin=1 AND active=1').fetchone()[0] <= 1:
+                raise ValueError('Mantenha pelo menos um administrador ativo.')
+            db.execute('UPDATE users SET active=0 WHERE id=?', (user_id,))
+            now = datetime.now(ZoneInfo('America/Fortaleza')).replace(tzinfo=None).isoformat(timespec='minutes')
+            db.execute('''UPDATE assignments SET status='absent',reason='Membro removido da equipe.'
+              WHERE user_id=? AND event_id IN (SELECT id FROM events WHERE starts_at>=?)''', (user_id, now))
+        return redirect('Membro removido e acesso bloqueado. Revise as participações futuras para substituir essa pessoa.', path='/membros')
+    except ValueError as error:
+        return redirect(str(error), True, '/membros')
+
+
+@app.post('/roles/{role_id}/edit')
+async def edit_role(role_id: int, request: Request):
+    current_user(request, admin=True)
+    form = await checked_form(request)
+    try:
+        name = required(form, 'name', 80)
+        quantity = int(form.get('default_slots', 1))
+        if not 1 <= quantity <= 10:
+            raise ValueError('Use uma quantidade de 1 a 10 pessoas.')
+        with database() as db:
+            result = db.execute('UPDATE roles SET name=?,default_slots=? WHERE id=?', (name, quantity, role_id))
+            if not result.rowcount:
+                raise HTTPException(404, 'Função não encontrada.')
+        return redirect('Função atualizada. A quantidade padrão será usada nas novas escalas.', path='/funcoes')
+    except (ValueError, sqlite3.IntegrityError):
+        return redirect('Informe um nome único e uma quantidade de 1 a 10 pessoas.', True, '/funcoes')
 
 
 @app.get('/brand/logo')

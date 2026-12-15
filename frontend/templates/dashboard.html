@@ -21,10 +21,11 @@
     {{ nav_link('/escalas', 'Escalas', '◷') }}
     {% if user.is_admin %}
     {{ nav_link('/equipes', 'Equipes', '♧') }}
-    {{ nav_link('/membros', 'Membros', '♙') }}
+
     {{ nav_link('/funcoes', 'Funções', '▤') }}
     {{ nav_link('/configuracoes', 'Configurações', '⚙') }}
     {% endif %}
+    {% if user.is_admin or user.is_leader %}{{ nav_link('/membros', 'Membros', '♙') }}{% endif %}
     {{ nav_link('/disponibilidade', 'Disponibilidade', '▦') }}
     {{ nav_link('/conta', 'Minha conta', '⚙') }}
   </nav>
@@ -41,7 +42,7 @@
       {% if user.is_admin or user.is_leader %}{{ nav_link('/escalas/nova', 'Gerar escala', '＋') }}{% endif %}
     </nav>
     {% endif %}
-    {% if page in ('/equipes', '/membros', '/funcoes') %}
+    {% if user.is_admin and page in ('/equipes', '/membros', '/funcoes') %}
     <nav class="page-tabs" aria-label="Abas da equipe">
       {{ nav_link('/equipes', 'Equipes', '♧') }}
       {{ nav_link('/membros', 'Membros', '♙') }}

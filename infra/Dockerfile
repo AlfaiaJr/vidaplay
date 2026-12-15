@@ -1,9 +1,9 @@
 FROM python:3.12-slim
-WORKDIR /app
-COPY requirements.txt requirements.lock ./
+WORKDIR /app/backend
+COPY backend/requirements.txt backend/requirements.lock ./
 RUN pip install --no-cache-dir -r requirements.txt -c requirements.lock
-COPY src ./src
-COPY assets ./assets
+COPY backend/src ./src
+COPY frontend /app/frontend
 RUN useradd --create-home app && mkdir -p /app/data && chown app:app /app/data
 USER app
 EXPOSE 8000

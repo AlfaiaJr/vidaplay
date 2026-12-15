@@ -43,11 +43,13 @@ def test_access_profiles_and_last_admin(isolated):
         post(member, '/login', email='membro', password='Member-password-123')
         assert leader.get('/escalas/nova').status_code == 200
         for client in (leader, member):
-            for path in ('/membros', '/equipes', '/funcoes', '/configuracoes'):
+            for path in ('/equipes', '/funcoes', '/configuracoes'):
                 assert client.get(path).status_code == 403
             assert post(client, f'/admin/users/{member_id}/access', profile='admin').status_code == 403
             assert post(client, '/admin/members', username='intruso', profile='admin').status_code == 403
             assert post(client, '/settings/branding', **main.DEFAULT_COLORS).status_code == 403
+        assert leader.get('/membros').status_code == 200
+        assert member.get('/membros').status_code == 403
         post(admin, f'/admin/users/{member_id}/access', profile='leader', team_id='1')
         assert member.get('/escalas/nova').status_code == 200
         post(second, f'/admin/users/{leader_id}/access', profile='member', team_id='1')
